@@ -178,7 +178,7 @@ class V4L2CamDiscovery:
             valid_device = False
         
         if valid_device == True:  
-          self.msg_if.pub_debug("Found a device type: " + device_type + " on path " + path_str, throttle_s = -1)
+          #self.msg_if.pub_debug("Found a device type: " + device_type + " on path " + path_str, throttle_s = -1)
           # Make sure this is a legitimate Video Capture device, not a Metadata Capture device, etc.
           is_video_cap_device = False
           sub_process = subprocess.Popen(['v4l2-ctl', '-d', path_str, '--all'],
@@ -188,7 +188,7 @@ class V4L2CamDiscovery:
           in_device_caps = False
           usbBus = None
           for all_line in all_out:
-            self.msg_if.pub_debug("Got all_line: " + str(all_line) + " on path " + path_str, throttle_s = -1)
+            #self.msg_if.pub_debug("Got all_line: " + str(all_line) + " on path " + path_str, throttle_s = -1)
             if ('Bus info' in all_line):
               bus_line = copy.deepcopy(all_line)
               try:
@@ -201,7 +201,7 @@ class V4L2CamDiscovery:
                     usbBus = all_numbers[-1]
               except:
                 pass
-              self.msg_if.pub_debug("Got Bus ID: " + str(usbBus) + " from line " + str(all_line), throttle_s = -1)
+              #self.msg_if.pub_debug("Got Bus ID: " + str(usbBus) + " from line " + str(all_line), throttle_s = -1)
                    
               # if '-' in all_line:
               #   usbBus = all_line.rsplit("-",1)[1].replace(".","")
@@ -274,7 +274,7 @@ class V4L2CamDiscovery:
               
               # Only start one device per check 
               if success == False:
-                self.msg_if.pub_debug("Found new device on path: " + device_type + ' : ' + path_str, throttle_s = -1)
+                #self.msg_if.pub_debug("Found new device on path: " + device_type + ' : ' + path_str, throttle_s = -1)
                 # Restart Device
                 success = self.startDeviceNode(dtype = device_type, path_str= path_str, bus = usbBus)
                 if success == True:
@@ -294,15 +294,15 @@ class V4L2CamDiscovery:
               reasons.append("no 'Video Capture' capability in Device Caps")
             if usbBus is None:
               reasons.append("could not parse a USB Bus info id")
-            self.msg_if.pub_debug("Skipping path " + path_str + " (" + str(device_type) +
-                                  "): " + " and ".join(reasons), throttle_s = -1)
-            for skip_line in all_out:
-              self.msg_if.pub_debug("  v4l2-ctl --all [" + path_str + "]: " + str(skip_line), throttle_s = -1)
+            #self.msg_if.pub_debug("Skipping path " + path_str + " (" + str(device_type) +
+            #                      "): " + " and ".join(reasons), throttle_s = -1)
+            # for skip_line in all_out:
+            #   elf.msg_if.pub_debug("  v4l2-ctl --all [" + path_str + "]: " + str(skip_line), throttle_s = -1)
             
     ######################
     # Check that device paths are still active
     ######################
-    self.msg_if.pub_debug("Active paths " + str(active_paths), throttle_s = 10.0)
+    #self.msg_if.pub_debug("Active paths " + str(active_paths), throttle_s = 10.0)
     purge_list = []
     for device in self.deviceList:
       path_str = device['device_path']
@@ -393,8 +393,8 @@ class V4L2CamDiscovery:
                                       'node_name': node_name, 'node_namespace': node_namespace,
                                       'node_subprocess': sub_process})
 
-            self.msg_if.pub_info("Added device to active list " + node_name)
-            self.msg_if.pub_debug("Updated Active Device List " + str(self.deviceList))
+            #self.msg_if.pub_info("Added device to active list " + node_name)
+            #self.msg_if.pub_debug("Updated Active Device List " + str(self.deviceList))
 
             # Process luanch results
             self.launch_time_dict[launch_id] = nepi_utils.get_time()
