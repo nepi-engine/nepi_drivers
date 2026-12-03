@@ -28,6 +28,12 @@
 # the node's conversions. While a node runs, discovery only checks that its
 # bus still exists and its process is still alive.
 #
+# ONE ADDRESS PER CLAIM: drivers_mgr shares one active paths list between all
+# drivers. This driver claims '/dev/i2c-<bus>:0x76', not the bare bus path, so
+# drivers for other addresses on the same bus (Bar100 at 0x40, Celsius at
+# 0x77) are not locked out by it. The device name still comes from the bus
+# path alone.
+#
 # A PROBE PASS IS NOT AN IDENTIFICATION: a PROM CRC pass rules out some other
 # 0x76 parts (BMP280/BME280, the MS8607 pressure half) but not an MS5611 or
 # MS5637, which use the same commands and CRC. The model cannot be read from
@@ -59,7 +65,7 @@ FILE_TYPE = 'DISCOVERY'
 PARAM_FILE_PATH = '/opt/nepi/nepi_engine/lib/nepi_drivers/npx_bluerobotics_bar_params.yaml'
 
 # The sensor's fixed I2C address. ms5837-python hard-codes it; kept here for
-# messages only.
+# messages and the claim key.
 MS5837_I2C_ADDRESS = 0x76
 
 #########################################
@@ -77,7 +83,7 @@ class BlueRoboticsBarDiscovery:
     retry = True
     dont_retry_list = []
 
-    # device path -> {node_name, sub_process, config}
+    # claim key -> {node_name, sub_process, device_path, config}
     active_devices_dict = dict()
     # key -> last message logged, for messages logged only when they change
     last_log_dict = dict()
@@ -140,29 +146,30 @@ class BlueRoboticsBarDiscovery:
 
 
         ### Purge nodes whose bus disappeared or whose process exited
-        path_purge_list = []
-        for path_str in self.active_devices_dict:
-            success = self.checkOnDevice(path_str)
+        claim_purge_list = []
+        for claim_key in self.active_devices_dict:
+            success = self.checkOnDevice(claim_key)
             if success == False:
-                path_purge_list.append(path_str)
-        for path_str in path_purge_list:
-            del  self.active_devices_dict[path_str]
-            if path_str in self.active_paths_list:
-                self.active_paths_list.remove(path_str)
+                claim_purge_list.append(claim_key)
+        for claim_key in claim_purge_list:
+            del  self.active_devices_dict[claim_key]
+            if claim_key in self.active_paths_list:
+                self.active_paths_list.remove(claim_key)
 
         if config is None:
             return self.active_paths_list
 
         ### Stop a node whose bus or options no longer match the options
-        for path_str in list(self.active_devices_dict.keys()):
-            if self.active_devices_dict[path_str]['config'] != config:
+        for claim_key in list(self.active_devices_dict.keys()):
+            if self.active_devices_dict[claim_key]['config'] != config:
                 self.logger.log_info("Options changed; stopping node " +
-                                     self.active_devices_dict[path_str]['node_name'])
-                self.killDevice(path_str)
+                                     self.active_devices_dict[claim_key]['node_name'])
+                self.killDevice(claim_key)
 
         ### Check for the device on the configured bus only
         path_str = config['device_path']
-        if path_str in self.active_devices_dict:
+        claim_key = config['claim_key']
+        if claim_key in self.active_devices_dict:
             # A node is running on this bus: never probe it again.
             return self.active_paths_list
 
@@ -179,22 +186,22 @@ class BlueRoboticsBarDiscovery:
             return self.active_paths_list
         self.logOnChange('bus', None)
 
-        if path_str in self.active_paths_list or path_str in self.dont_retry_list:
+        if claim_key in self.active_paths_list or claim_key in self.dont_retry_list:
             # Claimed by another driver, or not to be retried
             return self.active_paths_list
 
-        if self.probeAllowed(path_str) == False:
+        if self.probeAllowed(claim_key) == False:
             return self.active_paths_list
 
         found = self.checkForDevice(path_str, config)
         if found:
-            self.active_paths_list.append(path_str)
-            success = self.launchDeviceNode(path_str, config)
+            self.active_paths_list.append(claim_key)
+            success = self.launchDeviceNode(claim_key, config)
             if success == False:
-                if path_str in self.active_paths_list:
-                    self.active_paths_list.remove(path_str)
+                if claim_key in self.active_paths_list:
+                    self.active_paths_list.remove(claim_key)
         else:
-            self.probe_after_dict[path_str] = nepi_sdk.get_time() + self.PROBE_RETRY_SEC
+            self.probe_after_dict[claim_key] = nepi_sdk.get_time() + self.PROBE_RETRY_SEC
         return self.active_paths_list
     ################################################
 
@@ -237,11 +244,12 @@ class BlueRoboticsBarDiscovery:
                              str(self.PROBE_RETRY_SEC) + " s", warn = False)
         return found_device
 
-    def checkOnDevice(self,path_str):
+    def checkOnDevice(self,claim_key):
         active = True
-        path_entry = self.active_devices_dict[path_str]
+        path_entry = self.active_devices_dict[claim_key]
         node_name = path_entry['node_name']
         sub_process = path_entry['sub_process']
+        path_str = path_entry['device_path']
         if path_str not in self.available_paths_list:
             self.logger.log_info("No longer detecting " + path_str + "; stopping node " + node_name)
             active = False
@@ -254,10 +262,11 @@ class BlueRoboticsBarDiscovery:
             nepi_drvs.killDriverNode(node_name,sub_process)
         return active
 
-    def launchDeviceNode(self, path_str, config):
+    def launchDeviceNode(self, claim_key, config):
+        path_str = config['device_path']
         self.logger.log_debug("Entering Launch device on path: " + str(path_str))###
         success = False
-        launch_id = path_str
+        launch_id = claim_key
 
         # Check if should try to launch
         launch_check = True
@@ -294,8 +303,8 @@ class BlueRoboticsBarDiscovery:
         self.launch_time_dict[launch_id] = nepi_sdk.get_time()
         if success:
             self.logger.log_debug("Launched node: " + node_name)
-            self.active_devices_dict[path_str] = {'node_name': node_name, 'sub_process': sub_process,
-                                                  'config': copy.deepcopy(config)}
+            self.active_devices_dict[claim_key] = {'node_name': node_name, 'sub_process': sub_process,
+                                                   'device_path': path_str, 'config': copy.deepcopy(config)}
         else:
             self.logger.log_warn("Failed to launch node: " + node_name + " with msg: " + msg)
             if self.retry == False:
@@ -305,50 +314,50 @@ class BlueRoboticsBarDiscovery:
                 self.logger.log_debug("Will attempt relaunch for node: " + node_name + " in " + str(self.NODE_LOAD_TIME_SEC) + " secs")
         return success
 
-    def killDevice(self, path_str):
-        if path_str not in self.active_devices_dict:
+    def killDevice(self, claim_key):
+        if claim_key not in self.active_devices_dict:
             return
-        path_entry = self.active_devices_dict[path_str]
+        path_entry = self.active_devices_dict[claim_key]
         nepi_drvs.killDriverNode(path_entry['node_name'], path_entry['sub_process'])
-        del self.active_devices_dict[path_str]
-        if path_str in self.active_paths_list:
-            self.active_paths_list.remove(path_str)
+        del self.active_devices_dict[claim_key]
+        if claim_key in self.active_paths_list:
+            self.active_paths_list.remove(claim_key)
 
 
     def killAllDevices(self,active_paths_list):
-        path_purge_list = []
+        claim_purge_list = []
         for key in self.active_devices_dict.keys():
-            path_purge_list.append(key)
-        for path_str in path_purge_list:
-            path_entry = self.active_devices_dict[path_str]
+            claim_purge_list.append(key)
+        for claim_key in claim_purge_list:
+            path_entry = self.active_devices_dict[claim_key]
             node_name = path_entry['node_name']
             sub_process = path_entry['sub_process']
-            self.dont_retry_list.append(path_str)
+            self.dont_retry_list.append(claim_key)
             success = nepi_drvs.killDriverNode(node_name,sub_process)
-            if path_str in active_paths_list:
-                active_paths_list.remove(path_str)
-        for path_str in path_purge_list:
-            del  self.active_devices_dict[path_str]
+            if claim_key in active_paths_list:
+                active_paths_list.remove(claim_key)
+        for claim_key in claim_purge_list:
+            del  self.active_devices_dict[claim_key]
         nepi_sdk.sleep(1)
         return active_paths_list
 
 
-    def probeAllowed(self, path_str):
+    def probeAllowed(self, claim_key):
         # Not within PROBE_RETRY_SEC of a failed probe, and not before the
         # launch backoff would let a found sensor launch: a probe that cannot
         # lead to a launch only resets the sensor for nothing.
         cur_time = nepi_sdk.get_time()
-        if cur_time < self.probe_after_dict.get(path_str, 0.0):
+        if cur_time < self.probe_after_dict.get(claim_key, 0.0):
             return False
-        if path_str in self.launch_time_dict:
-            if (cur_time - self.launch_time_dict[path_str]) <= self.NODE_LOAD_TIME_SEC:
+        if claim_key in self.launch_time_dict:
+            if (cur_time - self.launch_time_dict[claim_key]) <= self.NODE_LOAD_TIME_SEC:
                 return False
         return True
 
 
     def resolveConfig(self, options):
-        # The options, validated: {device_path, i2c_bus, depth_config}, or
-        # None (logged once) if any is invalid.
+        # The options, validated: {device_path, claim_key, i2c_bus,
+        # depth_config}, or None (logged once) if any is invalid.
         try:
             i2c_bus = self.intOption(options, 'i2c_bus', 1, *self.I2C_BUS_RANGE)
             depth_model = self.optionValue(options, 'depth_model', self.DEFAULT_DEPTH_MODEL)
@@ -364,7 +373,9 @@ class BlueRoboticsBarDiscovery:
                                                                        *self.FLUID_DENSITY_KG_M3_RANGE),
                                 surface_pressure_mbar = self.floatOption(options, 'surface_pressure_mbar', 1013.25,
                                                                          *self.SURFACE_PRESSURE_MBAR_RANGE))
-            config = dict(device_path = '/dev/i2c-' + str(i2c_bus),
+            device_path = '/dev/i2c-' + str(i2c_bus)
+            config = dict(device_path = device_path,
+                          claim_key = claimKey(device_path),
                           i2c_bus = i2c_bus,
                           depth_config = depth_config)
         except Exception as e:
@@ -420,6 +431,12 @@ class BlueRoboticsBarDiscovery:
             self.logger.log_warn(msg)
         else:
             self.logger.log_info(msg)
+
+
+def claimKey(device_path):
+    # The entry this driver adds to drivers_mgr's shared active paths list:
+    # '/dev/i2c-7' -> '/dev/i2c-7:0x76'
+    return '%s:0x%02x' % (device_path, MS5837_I2C_ADDRESS)
 
 
 ##########################
