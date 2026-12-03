@@ -351,7 +351,7 @@ class V4l2CamNode:
             if setting_name in settings_dict.keys():
                 ###############
                 info = device_controls_dict[setting_name]
-                #self.msg_if.pub_info("Got Refresh Camera Setting: " + str([setting_name,info]))
+                #self.msg_if.pub_debug("Got Refresh Camera Setting: " + str([setting_name,info]))
                 setting_current = str(info['value'])
                 setting_type = settings_dict[setting_name]['type']
                 if setting_type == 'Int':
@@ -425,7 +425,7 @@ class V4l2CamNode:
                 self.msg_if.pub_info(" " + "Driver returned invalid framerate options: " + str(e))
         #self.msg_if.pub_debug("Refreshed Current Controls: " + str(settings_dict))
         settings_dict_values = nepi_controls.get_values_dict(settings_dict)
-        self.msg_if.pub_debug("Refreshed Current Settings: " + str(settings_dict_values))
+        # self.msg_if.pub_debug("Refreshed Current Settings: " + str(settings_dict_values))
         return settings_dict
         
     
@@ -444,7 +444,7 @@ class V4l2CamNode:
 
     def setSettingFunction(self,setting_name, setting_value):
         setting_str = setting_name + ":" + str(setting_value)
-        #self.msg_if.pub_debug("Got Setting Update Request" + setting_str)
+        self.msg_if.pub_debug("Got Setting Update Request: " + setting_str)
         success = True
         msg = 'Success'
         found_setting = False
@@ -457,11 +457,11 @@ class V4l2CamNode:
                     if setting_name != "resolution" and setting_name != "framerate":
                             
                             success, msg = self.driver.setCameraControl(setting_name,setting_value)
-                            # if success:
-                            #     msg = ("Setting Updated " + setting_str)
-                            # else:
-                            #     msg = (" FAILED to Update Setting: " + setting_str + " : " + str(success) + " : " + str(msg))
-                            # self.msg_if.pub_debug(msg)
+                            if success:
+                                msg = ("Setting Updated " + setting_str)
+                            else:
+                                msg = (" FAILED to Update Setting: " + setting_str + " : " + str(success) + " : " + str(msg))
+                            self.msg_if.pub_debug(msg)
                     elif setting_name == "resolution":
                         # The value arrives as this method's setting_value
                         # argument.
@@ -522,16 +522,17 @@ class V4l2CamNode:
                                 #         except Exception as e:
                                 #             self.msg_if.pub_debug("Failed to update setting: " + setting_name + " : "  + setting_str  + " : "  + str(data) + " : " + str(e))
                         except Exception as e:
-                            self.msg_if.pub_info("Resolution setting: " + str(setting_value) + " could not be parsed to width:height " + str(e))
+                            self.msg_if.pub_warn("Resolution setting: " + str(setting_value) + " could not be parsed to width:height " + str(e))
                     elif setting_name == "framerate":
                         try:
                             framerate = float(setting_value)
                             success, msg = self.driver.setFramerate(framerate)
                         except Exception as e:
-                            self.msg_if.pub_info("Framerate setting: " + str(setting_value) + " could not be parsed to float " + str(e))
+                            self.msg_if.pub_warn("Framerate setting: " + str(setting_value) + " could not be parsed to float " + str(e))
                     else:
                         success = False
                         needs_update = False
+                        self.msg_if.pub_warn("Setting Not Supported: " + str(setting_name))
                     if needs_update == True:
                         # Hold the image lock so the read-back can't land while getColorImg is
                         # reopening the capture: OpenCV opens the device at 640x480 before it
@@ -539,6 +540,7 @@ class V4l2CamNode:
                         # (and its framerate) as the current resolution.
                         with self.img_lock:
                             self.settings_dict = self.refreshSettingsDict()
+
 
         if found_setting is False:
             success = False
@@ -660,8 +662,8 @@ class V4l2CamNode:
             self.img_lock.release()
             # Debug aid: confirm frames are actually decoding and their dimensions
             # (if frames flow here but the viewer is black, the issue is downstream).
-            if cv2_img is not None:
-                self.msg_if.pub_debug("Got color image " + str(getattr(cv2_img, 'shape', None)) + " from " + str(self.device_path), throttle_s = -1)
+            # if cv2_img is not None:
+            #     self.msg_if.pub_debug("Got color image " + str(getattr(cv2_img, 'shape', None)) + " from " + str(self.device_path), throttle_s = -1)
             return ret, msg, cv2_img, timestamp, encoding
     
     # Good base class candidate - Shared with ONVIF
