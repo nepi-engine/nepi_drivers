@@ -63,6 +63,7 @@ class MicrostrainDiscovery:
     INCLUDE_DEVICES = ['microstrain', 'ttyUSB']
     excludedDevices = []
 
+    device_path = DEVICE_PATH
 
     ################################################          
     def __init__(self):
@@ -103,11 +104,11 @@ class MicrostrainDiscovery:
 
         try:
                 
-            #self.logger.log_debug("Starting discovery with drv_dict " + str(drv_dict))#
+            #self.logger.log_warn("Starting discovery with drv_dict " + str(drv_dict), throttle_s = 5)
             baudrate_options = drv_dict['DISCOVERY_DICT']['OPTIONS']['baud_rate']['options']
             baudrate_sel = drv_dict['DISCOVERY_DICT']['OPTIONS']['baud_rate']['value']
             #self.logger.log_debug("Got baudrate options: " + str(baudrate_options))###
-            #self.logger.log_debug("Got selected baudrate: " + str(baudrate_sel))###
+            #self.logger.log_warn("Got selected baudrate: " + str(baudrate_sel), throttle_s = 5)
             baudrate_list = []
             if baudrate_sel != "All":
                 baudrate_list.append(baudrate_sel)
@@ -119,6 +120,19 @@ class MicrostrainDiscovery:
         except Exception as e:
             self.logger.log_warn("Failed to load options " + str(e))#
             return None
+
+
+        try:
+            if 'device_path' in drv_dict['DISCOVERY_DICT']['OPTIONS'].keys():
+                #self.logger.log_warn("Got Device Path discovery options " + str( drv_dict['DISCOVERY_DICT']['OPTIONS']['device_path']))
+                self.device_path = drv_dict['DISCOVERY_DICT']['OPTIONS']['device_path']['value']
+            else:
+                self.device_path = self.DEVICE_PATH
+        except Exception as e:
+            self.logger.log_warn("Failed get device path from discovery dict " + str(e))#
+            self.device_path = self.DEVICE_PATH
+
+
 
         # Retry behavior
         self.retry = retry_enabled
@@ -141,7 +155,7 @@ class MicrostrainDiscovery:
                 self.active_paths_list.remove(path_str)
 
         ### Checking for devices on available paths
-        #self.logger.log_debug("Starting Check for Device Process with path list: " + str(self.path_list))
+        #self.logger.log_warn("Starting Check for Device Process with path list: " + str(self.path_list), throttle_s = 5)
         for path_str in self.path_list:
             valid_path = True
             #self.logger.log_debug("Checking path against exclude list: " + str(self.excludedDevices))
@@ -154,10 +168,11 @@ class MicrostrainDiscovery:
                 #self.logger.log_debug("Looking for path: " + path_str)
                 #self.logger.log_debug("In path_list: " + str(self.active_paths_list))
                 found = False
-                    
-                if path_str == self.DEVICE_PATH:
-                    #self.logger.log_debug("Using set port for to MicroStrain device on : " + str(path_str))
+               # self.logger.log_warn("Checking device port for to MicroStrain device on : " + str(path_str), throttle_s = 5)
+                if path_str == self.DEVICE_PATH or path_str == self.device_path:
+                    self.logger.log_warn("Using device port for to MicroStrain device on : " + str(path_str), throttle_s = 5)
                     found = True
+
 
                 if found:
                     self.active_paths_list.append(path_str)
@@ -191,19 +206,19 @@ class MicrostrainDiscovery:
 
             # Send an ping command to the device
             command = b'\x75\x65\x01\x02\x02\x01\xE0\xC6' 
-            #self.logger.log_debug("checking for device on: " + str(port_str))
+           # self.logger.log_warn("checking for device on: " + str(port_str), throttle_s = 5)
             ser.write(command)
             #response = ser.readline().decode('utf-8').strip()
             response = str(ser.readline().hex()) # Read the response
-            #self.logger.log_debug("Response: " + str(response))
+           # self.logger.log_warn("Response: " + str(response), throttle_s = 5)
             ser.close()
 
             # Check if the response is valid
             if response and '7565010404f10100d56a' in response: # Check for expected response
-                #self.logger.log_debug("Successfully verified connection to MicroStrain device on : " + str(port_str))
+               # self.logger.log_warn("Successfully verified connection to MicroStrain device on : " + str(port_str), throttle_s = 5)
                 return True
             else:
-                #self.logger.log_debug("Device did not respond as expected on port: " + str(port_str))
+               # self.logger.log_warn("Device did not respond as expected on port: " + str(port_str), throttle_s = 5)
                 return False
 
         except serial.SerialException as e:

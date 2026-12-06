@@ -56,7 +56,7 @@ class HNavDiscovery:
         time.sleep(0.2)
 
         self.system_config = nepi_system.load_nepi_system_config()
-        self.logger.log_warn("Got System Config: " + str(self.system_config))
+        #self.logger.log_warn("Got System Config: " + str(self.system_config))
         if self.system_config is None:
             self.system_config = dict()
         if len(self.system_config.keys()) == 0:

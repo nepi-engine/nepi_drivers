@@ -43,8 +43,6 @@ from nepi_sdk import nepi_sdk
 from nepi_sdk import nepi_utils
 from nepi_sdk import nepi_nav
 
-import numpy as np
-import tf
 
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float64
@@ -62,7 +60,7 @@ DEFAULT_NODE_NAME = PKG_NAME.lower() + "_node"
 
 
 DRV_TEST_DICT = {
-    'port': '/dev/ttyUSB9',
+    'port': '/dev/ttyUSB0',
     'baudrate': 115200,
     'aux_port': 'None',
     'aux_baudrate': 115200,

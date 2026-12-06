@@ -28,6 +28,10 @@ driver:
           - '921600'
         default: '115200'
         value: '115200'
+      device_path:
+        type: String
+        default: '/dev/ttyACM_imu'
+        value: '/dev/ttyACM_imu'
 
       
 
