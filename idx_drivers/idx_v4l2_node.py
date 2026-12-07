@@ -343,6 +343,7 @@ class V4l2CamNode:
         return settings_dict
 
     def refreshSettingsDict(self):
+        self.img_lock.acquire()
         settings_dict = copy.deepcopy(self.settings_dict)
         device_controls_dict = self.driver.getCameraControls()
 
@@ -426,6 +427,7 @@ class V4l2CamNode:
         #self.msg_if.pub_debug("Refreshed Current Controls: " + str(settings_dict))
         settings_dict_values = nepi_controls.get_values_dict(settings_dict)
         # self.msg_if.pub_debug("Refreshed Current Settings: " + str(settings_dict_values))
+        self.img_lock.release()
         return settings_dict
         
     
@@ -538,8 +540,8 @@ class V4l2CamNode:
                         # reopening the capture: OpenCV opens the device at 640x480 before it
                         # restores the real format, and a read in that window would report 640:480
                         # (and its framerate) as the current resolution.
-                        with self.img_lock:
-                            self.settings_dict = self.refreshSettingsDict()
+                        self.settings_dict = self.refreshSettingsDict()
+                        self.msg_if.pub_debug("Setting Refreshed", data = self.settings_dict, throttle_s = 10)
 
 
         if found_setting is False:
@@ -606,55 +608,66 @@ class V4l2CamNode:
         # Check for control framerate adjustment
         last_time = self.cl_img_last_time
         current_time = nepi_utils.get_time()
-        
+
+        if self.idx_if is None:
+            nepi_sdk.sleep(1)
+            self.msg_if.pub_debug("Waiting for IDX IF " + str(self.device_path), throttle_s = 5.0)
+            return False, "Waiting for IDX IF", None, None, None  # Return None data
+
         need_data = False
-        if last_time != None and self.idx_if is not None:
+        if last_time != None:
           fr_delay = float(1) / self.max_framerate
           timer = current_time - last_time
           if timer > fr_delay:
             need_data = True
         else:
+          self.msg_if.pub_debug("Got first image request for acquisition for " + str(self.device_path), throttle_s = 5.0)
           need_data = True
 
         #need_data = True
         # Get and Process Data if Needed
         msg = ''
         if need_data == False:
+          self.msg_if.pub_debug("Waiting for timer for " + str(self.device_path), throttle_s = 5.0)
           return False, "Waiting for Timer", None, None, None  # Return None data
         else:
             self.cl_img_last_time = current_time
 
             encoding = "bgr8"
 
-
+            #self.msg_if.pub_debug("Waiting for img lock to release " + str(self.device_path), throttle_s = 5.0)
             self.img_lock.acquire()
             # Always try to start image acquisition -- no big deal if it was already started; driver returns quickly
-            ret, msg = self.driver.startImageAcquisition()
-            if ret is False:
-                # Debug aid: surface why streaming could not start (results in no image at all).
-                self.msg_if.pub_debug("Image acquisition failed to start for " + str(self.device_path) + ": " + str(msg), throttle_s = 5.0)
-                self.img_lock.release()
-                return ret, msg, None, None, None
-            self.color_image_acquisition_running = True
-            # Debug aid: log the negotiated format/resolution/framerate once, so when no
-            # image appears we can confirm how the camera actually opened (e.g. YUYV vs MJPG).
+            if self.color_image_acquisition_running == False:
+                self.msg_if.pub_debug("Starting image acquisition for " + str(self.device_path), throttle_s = 5.0)
+                ret, msg = self.driver.startImageAcquisition()
+                if ret is False:
+                    # Debug aid: surface why streaming could not start (results in no image at all).
+                    self.msg_if.pub_debug("Image acquisition failed to start for " + str(self.device_path) + ": " + str(msg), throttle_s = 5.0)
+                    self.img_lock.release()
+                    return ret, msg, None, None, None
+                self.color_image_acquisition_running = True
+                # Debug aid: log the negotiated format/resolution/framerate once, so when no
+                # image appears we can confirm how the camera actually opened (e.g. YUYV vs MJPG).
             if getattr(self, '_acq_settings_logged', False) == False:
                 self._acq_settings_logged = True
                 try:
                     settings = self.driver.getCurrentVideoSettings()
-                    self.msg_if.pub_info("Color image acquisition started for " + str(self.device_path) +
-                                         " (mjpg=" + str(self.driver.mjpg) + ", settings=" + str(settings) + ")")
+                    self.msg_if.pub_info("Got color image settings for " + str(self.device_path) +
+                                        " (mjpg=" + str(self.driver.mjpg) + ", settings=" + str(settings) + ")" , color = "BLUE")
                 except Exception as e:
-                    self.msg_if.pub_debug("Could not read negotiated video settings for " + str(self.device_path) + ": " + str(e))
+                    self.msg_if.pub_debug("Could not read negotiated video settings for " + str(self.device_path) + ": " + str(e), throttle_s = 5.0)
             timestamp = None
             start = time.time()
 
             cv2_img, timestamp, ret, msg = self.driver.getImage()
             stop = time.time()
             #print('GI: ', stop - start)
-            if ret is False:
+            if ret is False or cv2_img is None:
+                
                 # Debug aid: this is the "camera on but no image" case -- say exactly why.
-                self.msg_if.pub_warn("No color image from " + str(self.device_path) + ": " + str(msg), throttle_s = 20.0)
+                self.msg_if.pub_debug("No color image from " + str(self.device_path) + ": " + str(msg), throttle_s = 20.0)
+                self.color_image_acquisition_running = False
                 self.img_lock.release()
                 return ret, msg, None, None, None
             if timestamp is None:
@@ -662,8 +675,11 @@ class V4l2CamNode:
             self.img_lock.release()
             # Debug aid: confirm frames are actually decoding and their dimensions
             # (if frames flow here but the viewer is black, the issue is downstream).
-            # if cv2_img is not None:
-            #     self.msg_if.pub_debug("Got color image " + str(getattr(cv2_img, 'shape', None)) + " from " + str(self.device_path), throttle_s = -1)
+            if cv2_img is not None:
+                self.msg_if.pub_debug("Got color image " + str(getattr(cv2_img, 'shape', None)) + " from " + str(self.device_path), throttle_s = 10)
+                pass
+            else:
+                self.msg_if.pub_debug("Got None color image " + str(self.device_path), throttle_s = 10)
             return ret, msg, cv2_img, timestamp, encoding
     
     # Good base class candidate - Shared with ONVIF

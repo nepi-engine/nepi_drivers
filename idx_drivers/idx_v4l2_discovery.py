@@ -174,7 +174,10 @@ class V4L2CamDiscovery:
         # Check if this device is already known and launched  
         valid_device = True
         for excluded in self.EXCLUDE_DEVICES:
-          if excluded in device_type:
+          try:
+            if excluded in device_type:
+              valid_device = False
+          except:
             valid_device = False
         
         if valid_device == True:  
