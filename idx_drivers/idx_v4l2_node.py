@@ -224,7 +224,7 @@ class V4l2CamNode:
 
     #**********************
     # Sensor setting functions
-
+    
     def initSettingsDict(self):
         init_settings_dict = dict()
         device_controls_dict = self.driver.getCameraControls()
@@ -339,7 +339,7 @@ class V4l2CamNode:
         self.init_settings_dict = init_settings_dict
         settings_dict = nepi_controls.create_controls_dict(init_settings_dict)
         settings_dict_values = nepi_controls.get_values_dict(settings_dict)
-        self.msg_if.pub_debug("Initialized Settings: " + str(settings_dict_values))
+        #self.msg_if.pub_debug("Initialized Settings: ", data = settings_dict_values)
         return settings_dict
 
     def refreshSettingsDict(self):
@@ -458,12 +458,12 @@ class V4l2CamNode:
                     needs_update = True
                     if setting_name != "resolution" and setting_name != "framerate":
                             
-                            success, msg = self.driver.setCameraControl(setting_name,setting_value)
+                            [success, msg] = self.driver.setCameraControl(setting_name,setting_value)
                             if success:
                                 msg = ("Setting Updated " + setting_str)
                             else:
                                 msg = (" FAILED to Update Setting: " + setting_str + " : " + str(success) + " : " + str(msg))
-                            self.msg_if.pub_debug(msg)
+                                self.msg_if.pub_warn(msg)
                     elif setting_name == "resolution":
                         # The value arrives as this method's setting_value
                         # argument.
@@ -562,7 +562,7 @@ class V4l2CamNode:
         device_controls_dict = self.driver.getCameraControls()
         for key in device_controls_dict.keys():
             string = str(device_controls_dict[key])
-            self.msg_if.pub_info(key + " " + string)
+            self.msg_if.pub_debug('Control info: ' + key + " " + string)
         
 
 
