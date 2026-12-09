@@ -27,6 +27,7 @@ import inspect
 import math
 import glob
 import copy
+import threading
 
 from std_msgs.msg import Empty, Int8, UInt8, UInt32, Int32, Bool, String, Float32, Float64, Header
 
@@ -77,6 +78,13 @@ class SidusSS109SerialPTXNode:
 
     MAX_POSITION_UPDATE_RATE = 5
     SERIAL_RECEIVE_DELAY = 0.005
+    # The SS109 answers each command with one CR LF line, about 12 ms of bytes
+    # at 9600 baud, and discovery finds it with a 1 s read. A reply that never
+    # arrives costs REPLY_TIMEOUT_SEC, during which every other command and
+    # position read waits, so the port's own read timeout is kept short and
+    # readReply enforces the bound.
+    REPLY_TIMEOUT_SEC = 1.0
+    SERIAL_READ_TIMEOUT_SEC = 0.05
 
     MIN_SERIAL_SEND_DELAY = 0.01
     MAX_SERIAL_SEND_DELAY = 0.01
@@ -133,9 +141,9 @@ class SidusSS109SerialPTXNode:
 
 
     serial_port = None
-    serial_lock = False
-    serial_busy = False
-    
+    # Held for each whole write-and-read transaction, created in __init__
+    serial_lock = None
+
     connected = False
 
 
@@ -168,6 +176,8 @@ class SidusSS109SerialPTXNode:
 
         ##############################  
         # Initialize Class Variables
+        # Reentrant so a two-command sequence can hold the bus across both
+        self.serial_lock = threading.RLock()
 
         # Get required drv driver dict info
         self.drv_dict = nepi_sdk.get_param('~drv_dict',dict()) 
@@ -938,7 +948,6 @@ class SidusSS109SerialPTXNode:
         pan_success = False
         tilt_success = False
         method_name = sys._getframe().f_code.co_name
-        self.serial_lock = True
         speed_count = None
         try:
             speed_count = self.ratio2speed_count(speedRatio)
@@ -1061,12 +1070,12 @@ class SidusSS109SerialPTXNode:
 
 
     def driver_moveToPosition(self,pan_deg, tilt_deg):
-        self.serial_lock = True
-        success = self.driver_moveToPanPosition(pan_deg)
-        success = self.driver_moveToTiltPosition(tilt_deg)
-        #self.msg_if.pub_warn("driver_moveToPosition: " + str(success))
-        self.serial_lock = False
-        return success
+        # Both axes go out back to back, with no position read between them
+        with self.serial_lock:
+            pan_success = self.driver_moveToPanPosition(pan_deg)
+            tilt_success = self.driver_moveToTiltPosition(tilt_deg)
+        #self.msg_if.pub_warn("driver_moveToPosition: " + str([pan_success, tilt_success]))
+        return pan_success and tilt_success
 
 
     def driver_moveToPanPosition(self,pan_deg):
@@ -1103,28 +1112,24 @@ class SidusSS109SerialPTXNode:
 
     def driver_stopAxisMotion(self, axis_str = '#'):
         method_name = sys._getframe().f_code.co_name
-        self.serial_lock = True
-        success = False
         data_str = self.create_blank_str()
         if axis_str == self.pan_str:
-            ser_msg= (self.pan_str + self.addr_str + 'MST' + data_str + 'W')
-            #self.msg_if.pub_warn(method_name + ": Sending Stop Pan serial msg: " + ser_msg)
+            axis_strs = [self.pan_str]
         elif axis_str == self.tilt_str:
-            ser_msg= (self.tilt_str + self.addr_str + 'MST' + data_str + 'W')
-            #self.msg_if.pub_warn(method_name + ": Sending Stop Tilt serial msg: " + ser_msg)
+            axis_strs = [self.tilt_str]
         elif axis_str == self.both_str:
-            ser_msg= (self.pan_str + self.addr_str + 'MST' + data_str + 'W')
-            #self.msg_if.pub_warn(method_name + ": Sending Stop Pan serial msg: " + ser_msg)
-
-            nepi_sdk.sleep(self.serial_send_delay)
-
-            ser_msg= (self.tilt_str + self.addr_str + 'MST' + data_str + 'W')
-            #self.msg_if.pub_warn(method_name + ": Sending Stop Tilt serial msg: " + ser_msg)
+            # One stop per axis, as the move commands are sent
+            axis_strs = [self.pan_str, self.tilt_str]
         else:
             return False
-        self.serial_lock = False
-        [success,response] = self.send_msg(ser_msg)
-        return success 
+        success = True
+        with self.serial_lock:
+            for stop_axis_str in axis_strs:
+                ser_msg= (stop_axis_str + self.addr_str + 'MST' + data_str + 'W')
+                #self.msg_if.pub_warn(method_name + ": Sending Stop serial msg: " + ser_msg)
+                [axis_success,response] = self.send_msg(ser_msg)
+                success = success and axis_success
+        return success
 
 
     def driver_jog(self,axis_str, direction):
@@ -1137,7 +1142,7 @@ class SidusSS109SerialPTXNode:
         else:
             cmd_str = 'MMB'
         ser_msg= (axis_str + self.addr_str + cmd_str + data_str + 'W')
-        [success,response] = self.send_msg(ser_msg, wait_on_busy = False)
+        [success,response] = self.send_msg(ser_msg)
         return success
     
 
@@ -1151,7 +1156,7 @@ class SidusSS109SerialPTXNode:
         else:
             cmd_str = 'MMV-'
         ser_msg= (axis_str + self.addr_str + cmd_str + data_str + 'W')
-        [success,response] = self.send_msg(ser_msg, wait_on_busy = False)
+        [success,response] = self.send_msg(ser_msg)
 
         # self.msg_if.pub_warn("")
         # dps=round(speed_dps,2)
@@ -1172,9 +1177,14 @@ class SidusSS109SerialPTXNode:
         port_check = self.check_port(self.port_str)
         if port_check is True:
             try:
+                # A retry reopens the port, and the exclusive open below
+                # would fail against this node's own earlier handle
+                if self.serial_port is not None:
+                    self.serial_port.close()
+                    self.serial_port = None
                 # Try and open serial port
                 self.msg_if.pub_info("Opening serial port " + self.port_str + " with baudrate: " + self.baud_str)
-                self.serial_port = serial.Serial(self.port_str,self.baud_int,timeout = 50)
+                self.serial_port = serial.Serial(self.port_str,self.baud_int,timeout = self.SERIAL_READ_TIMEOUT_SEC, exclusive = True)
                 self.msg_if.pub_info("Serial port opened")
                 success = True
             except Exception as e:
@@ -1215,16 +1225,18 @@ class SidusSS109SerialPTXNode:
         
         if self.serial_port is not None:
 
-
-            if self.serial_busy == True and wait_on_busy == True:
-                while self.serial_busy == True and not nepi_sdk.is_shutdown():
-                    nepi_sdk.sleep(self.MIN_SERIAL_SEND_DELAY / 2)  
-
-            skip = True
-            if self.serial_busy == False:
-                skip = False
-                self.serial_busy = True
-                self.serial_port.reset_input_buffer()
+            # The lock covers the whole write and read, so two threads (the
+            # position timer and a command callback) can never share the bus:
+            # one would clear or read the other's reply. A command waits its
+            # turn, which is at most REPLY_TIMEOUT_SEC per transaction ahead of
+            # it. A position read skips this cycle while the bus is in use.
+            if wait_on_busy == True:
+                locked = self.serial_lock.acquire()
+            else:
+                locked = self.serial_lock.acquire(blocking = False)
+            skip = locked == False
+            if locked == True:
+              try:
                 if verbose == True:
                     #self.msg_if.pub_warn(caller_method + ": send_msg: <<<<<<<<<<<<<<<<<<<<<<<<<<<<<")
                     #self.msg_if.pub_warn(caller_method + ": send_msg: Locked serial with send msg: " + ser_msg)
@@ -1235,17 +1247,19 @@ class SidusSS109SerialPTXNode:
                 try:
                     if verbose == True:
                         self.msg_if.pub_warn(caller_method + ": send_msg: Sending message " + str(ser_str))
+                    self.serial_port.reset_input_buffer()
                     self.serial_port.write(b)
                 except Exception as e:
                     self.msg_if.pub_warn(caller_method + ": send_msg: Failed to send message " + str(e))
                 time.sleep(self.SERIAL_RECEIVE_DELAY)
                 try:
-                    bs = self.serial_port.readline()
-                    response = bs.decode()
+                    response = self.readReply(self.REPLY_TIMEOUT_SEC)
                     if verbose == True:
                         self.msg_if.pub_warn(caller_method + ": send_msg: Device returned: " + str(response) + " for: " +  ser_str)
                 except Exception as e:
                     self.msg_if.pub_warn(caller_method + ": send_msg: Failed to recieve message " + str(e))
+                if response == '':
+                    self.msg_if.pub_warn(caller_method + ": No reply to " + ser_msg + " within " + str(self.REPLY_TIMEOUT_SEC) + " s", throttle_s = 10)
                 if verbose == True:
                     #self.msg_if.pub_warn(caller_method + ": send_msg: Unlocking serial")
                     #self.msg_if.pub_warn(caller_method + ": send_msg: >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>")
@@ -1272,9 +1286,9 @@ class SidusSS109SerialPTXNode:
 
                 else:
                     self.serial_fail_attempts = 0
+              finally:
+                self.serial_lock.release()
 
-                self.serial_busy = False
-                
             # else:
             #     #self.msg_if.pub_warn(caller_method + ": Serial port busy, can't send msg: " + ser_msg)
             #     self.serial_fail_attempts += 1
@@ -1357,6 +1371,22 @@ class SidusSS109SerialPTXNode:
 
 
         return [success, response]
+
+
+    def readReply(self, timeout_sec):
+        # One CR LF terminated line, or whatever arrived before timeout_sec.
+        # Each readline returns within SERIAL_READ_TIMEOUT_SEC, so a reply
+        # that never comes costs timeout_sec, not the port timeout.
+        deadline = time.monotonic() + timeout_sec
+        pending = b''
+        while time.monotonic() < deadline and nepi_sdk.is_shutdown() == False:
+            chunk = self.serial_port.readline()
+            if len(chunk) == 0:
+                continue
+            pending += chunk
+            if pending.endswith(b'\n'):
+                break
+        return pending.decode('ascii', errors = 'ignore')
 
 
     def check_valid_response(self,ser_msg, response):
@@ -1460,8 +1490,16 @@ class SidusSS109SerialPTXNode:
     ### Cleanup processes on node shutdown
     def cleanup_actions(self):
         self.msg_if.pub_info("Shutting down: Executing script cleanup actions")
-        if self.serial_port is not None:
-            self.serial_port.close()
+        # Close after any transaction in progress, never under it
+        locked = False
+        if self.serial_lock is not None:
+            locked = self.serial_lock.acquire(timeout = 2 * self.REPLY_TIMEOUT_SEC)
+        try:
+            if self.serial_port is not None:
+                self.serial_port.close()
+        finally:
+            if locked:
+                self.serial_lock.release()
 
 
 if __name__ == '__main__':
