@@ -223,7 +223,7 @@ class OnvifPanTiltNode:
                 'tilt_joint_name' : self.node_name + '_tilt_joint',
                 'reverse_pan_control' : False,
                 'reverse_tilt_control' : False,
-                'speed_ratio' : 0.5
+                'speed_ratio' : 1.0
             }
             
             # Driver can specify position limits via getPositionLimitsInDegrees. Otherwise, we hard-code them 
@@ -250,7 +250,8 @@ class OnvifPanTiltNode:
                 self.default_settings['min_tilt_softstop_deg'] = -59.0
 
         
-            self.speed_ratio = 0.5
+            # No speed control here, so every move and jog runs at the factory speed
+            self.speed_ratio = self.FACTORY_CONTROLS['speed_ratio']
             self.home_pan_deg = 0.0
             self.home_tilt_deg = 0.0
 

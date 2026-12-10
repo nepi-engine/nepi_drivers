@@ -601,7 +601,7 @@ class IqrPanTiltNode:
 
 
     def resetDevice(self):
-        self.speed_ratio = 0.5
+        self.speed_ratio = self.FACTORY_CONTROLS['speed_ratio']
         self.limits_dict['min_pan_softstop_deg'] = self.FACTORY_LIMITS_DICT['min_pan_softstop_deg']
         self.limits_dict['max_pan_softstop_deg'] = self.FACTORY_LIMITS_DICT['max_pan_softstop_deg']
         self.limits_dict['min_tilt_softstop_deg'] = self.FACTORY_LIMITS_DICT['min_tilt_softstop_deg']
