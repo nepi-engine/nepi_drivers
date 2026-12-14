@@ -169,8 +169,11 @@ class MicrostrainDiscovery:
                 #self.logger.log_debug("In path_list: " + str(self.active_paths_list))
                 found = False
                # self.logger.log_warn("Checking device port for to MicroStrain device on : " + str(path_str), throttle_s = 5)
-                if path_str == self.DEVICE_PATH or path_str == self.device_path:
-                    self.logger.log_warn("Using device port for to MicroStrain device on : " + str(path_str), throttle_s = 5)
+                # path_list holds real port names (/dev/ttyUSB0), so a device_path
+                # given as a link (/dev/serial/by-id/...) matches by its target
+                device_real_path = os.path.realpath(self.device_path)
+                if path_str in (self.DEVICE_PATH, self.device_path, device_real_path):
+                    self.logger.log_debug("Using device port for MicroStrain device on : " + str(path_str), throttle_s = 5)
                     found = True
 
 
