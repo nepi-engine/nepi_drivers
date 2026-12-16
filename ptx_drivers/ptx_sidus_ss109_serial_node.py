@@ -86,6 +86,24 @@ class SidusSS109SerialPTXNode:
     REPLY_TIMEOUT_SEC = 1.0
     SERIAL_READ_TIMEOUT_SEC = 0.05
 
+    # A move that starts 9 or 10 counts from its goal, the length of the unit's
+    # 10-count deceleration window, sometimes never stops: the axis passes the
+    # goal and runs on at about 10 deg/s until the next command. On .103
+    # (2026-12-15) 6 of 18 such moves did, against 1 of 142 of other lengths and
+    # 0 of 47 at 11 counts. Such a move is lengthened to 11 counts, at most
+    # 0.18 deg past the goal, under the unit's 0.6 deg gear backlash.
+    STOP_WINDOW_COUNTS = (9, 10)
+    STOP_WINDOW_LENGTHEN_COUNTS = 11
+    POSITION_FRESH_SEC = 0.5
+    # An axis more than this past its goal, in the direction it was sent, and
+    # still moving away, is sent the goal again. A new MML stops a runaway on
+    # this unit; MST does not. Normal moves overshoot by up to about 2.5 deg.
+    RUNAWAY_DEG = 3.0
+    RUNAWAY_MAX_RESENDS = 2
+    # Commands that move an axis or redefine its count. Each ends the runaway
+    # watch on its axis; _sendMoveToCount then records its own goal.
+    MOTION_CMDS = ('MML', 'MMF', 'MMB', 'MMV', 'MST', 'MPR', 'MFR', 'GST')
+
     MIN_SERIAL_SEND_DELAY = 0.01
     MAX_SERIAL_SEND_DELAY = 0.01
     serial_send_delay = 0.01 # Adjusted Atuomatically based on serial_fail_attempts
@@ -178,6 +196,12 @@ class SidusSS109SerialPTXNode:
         # Initialize Class Variables
         # Reentrant so a two-command sequence can hold the bus across both
         self.serial_lock = threading.RLock()
+        # Short-move guard and runaway watchdog state, keyed by axis header.
+        # Taken only briefly, never while waiting for the serial lock.
+        self.move_guard_lock = threading.Lock()
+        self.axis_counts = {self.pan_str: None, self.tilt_str: None}
+        self.axis_count_times = {self.pan_str: 0.0, self.tilt_str: 0.0}
+        self.move_targets = {self.pan_str: None, self.tilt_str: None}
 
         # Get required drv driver dict info
         self.drv_dict = nepi_sdk.get_param('~drv_dict',dict()) 
@@ -414,6 +438,11 @@ class SidusSS109SerialPTXNode:
             self.position_times[1] = nepi_utils.get_time()
         #self.msg_if.pub_info("Got current position :" + str(self.current_position))
         #self.msg_if.pub_info("Got position times :" + str(self.position_times))
+        # Caught here so the poll always re-arms below
+        try:
+            self._checkRunaways()
+        except Exception as e:
+            self.msg_if.pub_warn("Runaway check failed: " + str(e), throttle_s = 10)
         gtime = nepi_utils.get_time() - stime
         next_delay = max(0.01, float(1.0) / self.MAX_POSITION_UPDATE_RATE - gtime)
         nepi_sdk.start_timer_process(next_delay, self.updatePositionHandler, oneshot = True)
@@ -428,13 +457,18 @@ class SidusSS109SerialPTXNode:
 
        
     def getNavPoseCb(self):
+        # current_position is already in the node frame (getCurrentPanPosition
+        # and getCurrentTiltPosition flip the device's sign), the frame the PTX
+        # status reports and its gotos take, so it goes into the navpose as is.
+        # Applying PAN_DEG_DIR/TILT_DEG_DIR here again would publish the
+        # device's own, opposite sign.
         pan_deg, tilt_deg = self.current_position
         navpose_dict = copy.deepcopy(nepi_nav.BLANK_NAVPOSE_DICT)
         navpose_dict['has_orientation'] = True
         navpose_dict['time_orientation'] = nepi_utils.get_time()
         navpose_dict['roll_deg'] = 0.0
-        navpose_dict['yaw_deg'] = pan_deg * self.PAN_DEG_DIR
-        navpose_dict['pitch_deg'] = tilt_deg * self.TILT_DEG_DIR
+        navpose_dict['yaw_deg'] = pan_deg
+        navpose_dict['pitch_deg'] = tilt_deg
         if self.ptx_if is not None:
             navpose_dict['roll_deg_per_sec'] = 0
             navpose_dict['pitch_deg_per_sec'] = self.ptx_if.speed_pan_dps 
@@ -442,8 +476,8 @@ class SidusSS109SerialPTXNode:
 
         navpose_dict['has_pan_tilt'] = True
         navpose_dict['time_pan_tilt'] = nepi_utils.get_time()
-        navpose_dict['pan_deg'] = pan_deg * self.PAN_DEG_DIR
-        navpose_dict['tilt_deg'] = tilt_deg * self.TILT_DEG_DIR
+        navpose_dict['pan_deg'] = pan_deg
+        navpose_dict['tilt_deg'] = tilt_deg
         if self.ptx_if is not None:
             navpose_dict['pan_deg_per_sec'] = self.ptx_if.speed_pan_dps 
             navpose_dict['tilt_deg_per_sec'] = self.ptx_if.speed_tilt_dps 
@@ -1041,8 +1075,9 @@ class SidusSS109SerialPTXNode:
                 try:
                     data_str = response[5:(5 + self.config_dict['data_len'])]
                     #self.msg_if.pub_warn(method_name + ": Will convert pan position str: " + data_str)
-                    pan_count = int(data_str) 
+                    pan_count = int(data_str)
                     pan_deg = self.pos_count2deg(pan_count) * -1
+                    self._noteAxisCount(self.pan_str, data_str)
                 except Exception as e:
                     self.msg_if.pub_warn(method_name + ": Failed to convert message to int: " + data_str + " " + str(e))
         #self.msg_if.pub_warn(method_name + ": Got pan position str: " + str(pan_deg))
@@ -1063,6 +1098,7 @@ class SidusSS109SerialPTXNode:
                 #self.msg_if.pub_warn(method_name + ": Will convert tilt position str: " + data_str)
                 tilt_count = int(data_str)
                 tilt_deg = self.pos_count2deg(tilt_count) * -1
+                self._noteAxisCount(self.tilt_str, data_str)
             except Exception as e:
                 self.msg_if.pub_warn(method_name + ": Failed to convert message to int: " + data_str + " " + str(e))
 
@@ -1079,30 +1115,114 @@ class SidusSS109SerialPTXNode:
 
 
     def driver_moveToPanPosition(self,pan_deg):
-
-        method_name = sys._getframe().f_code.co_name
-        success = False
         pos_count = self.deg2pos_count(pan_deg)
-        data_str = self.create_pos_str(pos_count)
-        ser_msg= (self.pan_str + self.addr_str + 'MML' + data_str + 'W')
-        #self.msg_if.pub_warn(" Will send move to pan pos with pos_count: " + str(pos_count) + "data_str: " + str(data_str))
-        #self.msg_if.pub_warn("ser_msg: " + str(ser_msg))
-        [success,response] = self.send_msg(ser_msg)
-        
-        return success
+        return self._sendMoveToCount(self.pan_str, pos_count)
 
 
     def driver_moveToTiltPosition(self, tilt_deg):
-        method_name = sys._getframe().f_code.co_name
-        success = False
         pos_count = self.deg2pos_count(tilt_deg)
-        data_str = self.create_pos_str(pos_count)
-        ser_msg= (self.tilt_str + self.addr_str + 'MML' + data_str + 'W')
-        #self.msg_if.pub_warn("pos_count: " + str(pos_count) + "data_str: " + str(data_str))
-        #self.msg_if.pub_warn("ser_msg: " + str(ser_msg))
-        [success,response] = self.send_msg(ser_msg)
+        return self._sendMoveToCount(self.tilt_str, pos_count)
 
+
+    #######################
+    ### Short-move guard and runaway watchdog (see STOP_WINDOW_COUNTS)
+
+    def _sendMoveToCount(self, axis_str, pos_count, resends = 0):
+        [pos_count, start_count] = self._lengthenShortMove(axis_str, pos_count)
+        data_str = self.create_pos_str(pos_count)
+        ser_msg = (axis_str + self.addr_str + 'MML' + data_str + 'W')
+        [success,response] = self.send_msg(ser_msg)
+        # Recorded after send_msg, which clears the axis goal for every motion
+        # command. No direction (start position unknown) means no watch.
+        direction = None
+        if start_count is not None:
+            direction = (pos_count > start_count) - (pos_count < start_count)
+        with self.move_guard_lock:
+            self.move_targets[axis_str] = dict(count = pos_count, direction = direction,
+                                               time = nepi_utils.get_time(), resends = resends)
         return success
+
+
+    def _lengthenShortMove(self, axis_str, pos_count):
+        with self.move_guard_lock:
+            count = self.axis_counts[axis_str]
+            count_time = self.axis_count_times[axis_str]
+        if count is None or (nepi_utils.get_time() - count_time) > self.POSITION_FRESH_SEC:
+            return [pos_count, None]
+        steps = pos_count - count
+        if abs(steps) in self.STOP_WINDOW_COUNTS:
+            lengthened = count + self.STOP_WINDOW_LENGTHEN_COUNTS * (1 if steps > 0 else -1)
+            self.msg_if.pub_debug("Lengthened a " + str(abs(steps)) + " count move on axis " + axis_str +
+                                  " to " + str(self.STOP_WINDOW_LENGTHEN_COUNTS) + " counts")
+            pos_count = lengthened
+        return [pos_count, count]
+
+
+    def _noteAxisCount(self, axis_str, data_str):
+        # A reply garbled by the other axis's unrequested arrival line is
+        # skipped here unless it still reads as four digits; the watchdog's
+        # confirming read covers that case
+        if len(data_str) == self.config_dict['data_len'] and data_str.isdigit():
+            with self.move_guard_lock:
+                self.axis_counts[axis_str] = int(data_str)
+                self.axis_count_times[axis_str] = nepi_utils.get_time()
+
+
+    def _clearMoveTarget(self, ser_msg):
+        if len(ser_msg) < 5 or ser_msg[2:5] not in self.MOTION_CMDS:
+            return
+        if ser_msg[0] == self.both_str:
+            axis_strs = [self.pan_str, self.tilt_str]
+        else:
+            axis_strs = [ser_msg[0]]
+        with self.move_guard_lock:
+            for axis_str in axis_strs:
+                if axis_str in self.move_targets:
+                    self.move_targets[axis_str] = None
+
+
+    def _getOverrunCounts(self, target, count):
+        if target['direction'] == 0:
+            return abs(count - target['count'])
+        return (count - target['count']) * target['direction']
+
+
+    def _checkRunaways(self):
+        runaway_counts = self.RUNAWAY_DEG / self.config_dict['deg_per_count']
+        for axis_str in [self.pan_str, self.tilt_str]:
+            with self.move_guard_lock:
+                target = self.move_targets[axis_str]
+                count = self.axis_counts[axis_str]
+                count_time = self.axis_count_times[axis_str]
+            # Needs a position read taken after the goal was sent
+            if target is None or target['direction'] is None or count is None or count_time <= target['time']:
+                continue
+            over = self._getOverrunCounts(target, count)
+            if over <= runaway_counts:
+                continue
+            # Confirm with an immediate second read: still past the goal and not
+            # coming back toward it. A big move's normal overshoot comes back.
+            if axis_str == self.pan_str:
+                self.getCurrentPanPosition(wait_on_busy = True)
+            else:
+                self.getCurrentTiltPosition(wait_on_busy = True)
+            with self.move_guard_lock:
+                current = self.move_targets[axis_str]
+                count2 = self.axis_counts[axis_str]
+                count2_time = self.axis_count_times[axis_str]
+            if current is not target or count2_time <= count_time:
+                continue
+            over2 = self._getOverrunCounts(target, count2)
+            if over2 < over:
+                continue
+            axis_name = 'Pan' if axis_str == self.pan_str else 'Tilt'
+            over_deg = str(round(over2 * self.config_dict['deg_per_count'], 1))
+            if target['resends'] >= self.RUNAWAY_MAX_RESENDS:
+                self.msg_if.pub_warn(axis_name + " is " + over_deg + " deg past its goal after " +
+                                     str(target['resends']) + " resends; not resending again", throttle_s = 10)
+                continue
+            self.msg_if.pub_warn(axis_name + " ran " + over_deg + " deg past its goal; resending the goal", throttle_s = 10)
+            self._sendMoveToCount(axis_str, target['count'], resends = target['resends'] + 1)
 
 
     def driver_stopMotion(self):
@@ -1249,6 +1369,7 @@ class SidusSS109SerialPTXNode:
                         self.msg_if.pub_warn(caller_method + ": send_msg: Sending message " + str(ser_str))
                     self.serial_port.reset_input_buffer()
                     self.serial_port.write(b)
+                    self._clearMoveTarget(ser_msg)
                 except Exception as e:
                     self.msg_if.pub_warn(caller_method + ": send_msg: Failed to send message " + str(e))
                 time.sleep(self.SERIAL_RECEIVE_DELAY)

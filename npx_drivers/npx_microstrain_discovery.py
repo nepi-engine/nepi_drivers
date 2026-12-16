@@ -154,6 +154,25 @@ class MicrostrainDiscovery:
             if path_str in self.active_paths_list:
                 self.active_paths_list.remove(path_str)
 
+        # One node per physical port. comports() lists the ttyACM_imu link as
+        # well as the ttyACM0 behind it, so each wanted port is matched once:
+        # by the name it was given when the port list shows that name, else by
+        # its real path (a /dev/serial/by-id link never shows in the list).
+        launch_paths = []
+        launch_real_paths = []
+        for want_path in (self.device_path, self.DEVICE_PATH):
+            want_real_path = os.path.realpath(want_path)
+            if want_real_path in launch_real_paths:
+                continue
+            if want_path in self.path_list:
+                launch_paths.append(want_path)
+            elif want_real_path in self.path_list:
+                launch_paths.append(want_real_path)
+            else:
+                continue
+            launch_real_paths.append(want_real_path)
+        active_real_paths = [os.path.realpath(p) for p in self.active_paths_list]
+
         ### Checking for devices on available paths
         #self.logger.log_warn("Starting Check for Device Process with path list: " + str(self.path_list), throttle_s = 5)
         for path_str in self.path_list:
@@ -169,16 +188,14 @@ class MicrostrainDiscovery:
                 #self.logger.log_debug("In path_list: " + str(self.active_paths_list))
                 found = False
                # self.logger.log_warn("Checking device port for to MicroStrain device on : " + str(path_str), throttle_s = 5)
-                # path_list holds real port names (/dev/ttyUSB0), so a device_path
-                # given as a link (/dev/serial/by-id/...) matches by its target
-                device_real_path = os.path.realpath(self.device_path)
-                if path_str in (self.DEVICE_PATH, self.device_path, device_real_path):
+                if path_str in launch_paths and os.path.realpath(path_str) not in active_real_paths:
                     self.logger.log_debug("Using device port for MicroStrain device on : " + str(path_str), throttle_s = 5)
                     found = True
 
 
                 if found:
                     self.active_paths_list.append(path_str)
+                    active_real_paths.append(os.path.realpath(path_str))
                     success = self.launchDeviceNode(path_str)
                     if success == False:
                         if path_str in self.active_paths_list:

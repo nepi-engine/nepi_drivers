@@ -410,6 +410,13 @@ class OnvifCamNode:
                         self.msg_if.pub_info("Updated Framerate: " + str(framerate))
                     except Exception as e:
                         self.msg_if.pub_warn("Failed to restore framerate " + str(framerate) + " : " + str(e))
+                # An open capture keeps decoding into a buffer of the old size,
+                # so a smaller frame lands in its top-left corner over stale
+                # pixels. Close it; the next image request reopens it at the
+                # new size.
+                if success == True and self.color_image_acquisition_running == True:
+                    self.stopColorImg()
+                    self.msg_if.pub_info("Restarted image capture for resolution " + str(width) + ":" + str(height))
             except Exception as e:
                 msg = "setResolution function failed " + str(e)
                 self.msg_if.pub_info(msg)
