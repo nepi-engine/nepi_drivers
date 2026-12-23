@@ -277,7 +277,7 @@ class RBXFakeGPS:
       if new_geo[ind] == -999.0: # Use current
         new_geo[ind]=org_geo[ind]
     delta_geo = new_geo - org_geo
-    move_dist_m = nepi_nav.distance_geopoints(org_geo,new_geo)
+    move_dist_m = nepi_nav.get_distance_from_geopoints(org_geo,new_geo)
 
     org_point = np.array([self.current_point.x,self.current_point.y,self.current_point.z])
     cur_point = copy.deepcopy(org_point)
@@ -325,10 +325,10 @@ class RBXFakeGPS:
           #self.msg_if.pub_info("")
           #self.msg_if.pub_info("Updated to")
           #self.msg_if.pub_info(self.current_location_wgs84_geo)
-          #current_error_m = nepi_nav.distance_geopoints(cur_geo,new_geo)
+          #current_error_m = nepi_nav.get_distance_from_geopoints(cur_geo,new_geo)
           #self.msg_if.pub_info("Current move error : " + "%.2f" % (current_error_m) + " meters")
           #rospy.loginfo_timer=0
-    current_error_m = nepi_nav.distance_geopoints(cur_geo,new_geo)
+    current_error_m = nepi_nav.get_distance_from_geopoints(cur_geo,new_geo)
     self.msg_if.pub_info("Move Error: " + "%.2f" % (current_error_m) + " meters")
 
     self.msg_if.pub_info("FAKE GPS Move Complete")

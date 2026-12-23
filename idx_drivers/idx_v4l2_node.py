@@ -64,9 +64,8 @@ class V4l2CamNode:
 
     #Factory Control Values 
     FACTORY_CONTROLS = dict(
-    # IDX publish cap. The IDX default is 10, which would hold a 30 fps USB camera to
-    # 10 Hz; 100 is the control's upper bound, so the camera's own framerate
-    # setting is the only limit.
+    # IDX publish cap. 100 is the control's upper bound, so the camera's own
+    # framerate setting is the only limit.
     max_framerate = 100,
     width_deg = 90,
     weight_deg = 60,    
