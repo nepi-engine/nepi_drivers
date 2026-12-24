@@ -420,6 +420,12 @@ class V4l2CamNode:
 
 
 
+    def setHighestFramerate(self):
+        [success, framerates] = self.driver.getCurrentResolutionAvailableFramerates()
+        if success is not True or len(framerates) == 0:
+            return False, "No framerates available for the current resolution"
+        return self.driver.setFramerate(max(framerates))
+
     def getSettingsFunction(self):
         return self.settings_dict
 
@@ -453,25 +459,27 @@ class V4l2CamNode:
                         # touched the camera.
                         data = str(setting_value).split(":")
                         try:
-                            [success,framerate] = self.driver.getFramerate()
                             [success,brightness] = self.driver.getCameraControl('brightness')
                             width = int(data[0])
                             height = int(data[1])
                             res_dict = {'width': width, 'height': height}
                             success, msg = self.driver.setResolution(res_dict)
                             if success:
-                                # reset framerate if needed
+                                # Run at the highest rate the new resolution supports.
+                                # The rate read before the change can suit only the old
+                                # size: a NexiGo N60 powers up at 1920x1080 YUYV, where
+                                # 5 fps is the maximum, while 640x480 offers 30 fps.
+                                # At startup the old size is the power-up one, so
+                                # carrying its rate over slowed the camera after every
+                                # restart with a saved resolution.
                                 if 'framerate' in self.settings_dict.keys():
                                     nepi_sdk.sleep(1)
                                     try:
-                                        framerate = float(framerate)
-                                        ret = self.driver.setFramerate(framerate)
-                                        # if ret[0]:
-                                        #     self.msg_if.pub_warn("Updated framerate: " + str(framerate) )
-                                        # else:
-                                        #     self.msg_if.pub_warn("Failed to update framerate: " + str(framerate) + " : " + ret[1])
+                                        fr_success, fr_msg = self.setHighestFramerate()
+                                        if fr_success is not True:
+                                            self.msg_if.pub_debug("Failed to set highest framerate after resolution change: " + str(fr_msg))
                                     except Exception as e:
-                                        self.msg_if.pub_warn("Failed to update Framerate setting to: " + str(framerate) + " : " + str(e))
+                                        self.msg_if.pub_warn("Failed to set highest framerate after resolution change: " + str(e))
 
                                 # if 'brightness' in self.settings_dict.keys():
                                 #     nepi_sdk.sleep(1)
